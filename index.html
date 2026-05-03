@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="theme-color" content="#07070f"/>
+<meta name="description" content="App di scouting e pagelle per pallavolo — blind-input, offline-first"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="VGP"/>
+<title>VolleyGrade Pro</title>
+
+<!-- PWA Manifest (inline via data URI) -->
+<link rel="manifest" href="manifest.json"/>
+
+<!-- Apple touch icon (SVG inline as data URI) -->
+<link rel="apple-touch-icon" href="icon-192.png"/>
+
+<!-- CDN: React 18, ReactDOM, Babel, Recharts -->
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body,#root{height:100%;background:#07070f;}
+  body{overscroll-behavior:none;-webkit-overflow-scrolling:touch;}
+
+  /* PWA install banner */
+  #install-banner{display:none;position:fixed;bottom:80px;left:50%;transform:translateX(-50%);
+    width:calc(100% - 24px);max-width:456px;
+    background:linear-gradient(135deg,#1a1a2e,#111120);
+    border:1px solid rgba(212,175,55,.4);border-radius:14px;
+    padding:14px 16px;z-index:500;box-shadow:0 8px 32px rgba(0,0,0,.6);
+    animation:bannerIn .3s cubic-bezier(.25,.46,.45,.94);}
+  @keyframes bannerIn{from{opacity:0;transform:translateX(-50%) translateY(20px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+  #install-banner.show{display:flex;align-items:center;gap:12px;}
+  #install-banner-icon{font-size:28px;flex-shrink:0;}
+  #install-banner-text{flex:1;}
+  #install-banner-title{font-family:'Bebas Neue',cursive;font-size:16px;color:#D4AF37;letter-spacing:.08em;}
+  #install-banner-sub{font-size:11px;color:#8888aa;margin-top:2px;font-family:'Inter',sans-serif;}
+  #install-banner-btn{background:#D4AF37;color:#07070f;border:none;border-radius:8px;
+    padding:8px 16px;font-family:'Inter',sans-serif;font-weight:700;font-size:13px;
+    cursor:pointer;flex-shrink:0;}
+  #install-banner-close{background:none;border:none;color:#444;cursor:pointer;
+    font-size:18px;padding:4px;flex-shrink:0;line-height:1;}
+
+  /* Offline indicator */
+  #offline-bar{display:none;position:fixed;top:0;left:0;right:0;
+    background:#FF3D71;color:#fff;text-align:center;
+    font-family:'Barlow Condensed',sans-serif;font-size:12px;
+    letter-spacing:.06em;padding:6px;z-index:600;}
+  #offline-bar.show{display:block;}
+
+  /* Update available banner */
+  #update-banner{display:none;position:fixed;top:56px;left:50%;transform:translateX(-50%);
+    background:#4FC3F7;color:#07070f;padding:8px 18px;border-radius:20px;
+    font-family:'Barlow Condensed',sans-serif;font-size:12px;font-weight:700;
+    z-index:500;cursor:pointer;letter-spacing:.06em;
+    box-shadow:0 4px 16px rgba(79,195,247,.4);}
+  #update-banner.show{display:block;}
+</style>
+</head>
+<body>
+
+<!-- Offline bar -->
+<div id="offline-bar">OFFLINE — modalità senza connessione</div>
+
+<!-- Update banner -->
+<div id="update-banner" onclick="location.reload()">
+  Aggiornamento disponibile — tocca per riavviare
+</div>
+
+<!-- PWA Install banner -->
+<div id="install-banner">
+  <div id="install-banner-icon">🏐</div>
+  <div id="install-banner-text">
+    <div id="install-banner-title">VolleyGrade Pro</div>
+    <div id="install-banner-sub">Installa l'app sul tuo dispositivo</div>
+  </div>
+  <button id="install-banner-btn">Installa</button>
+  <button id="install-banner-close">✕</button>
+</div>
+
+<div id="root"></div>
+
+<!-- ═══════════════════════════════════════
+     SERVICE WORKER (registrato da JS inline)
+═══════════════════════════════════════ -->
+<script>
+// ── Register SW ──
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    reg.addEventListener('updatefound', () => {
+      const newWorker = reg.installing;
+      newWorker.addEventListener('statechange', () => {
+        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+          document.getElementById('update-banner').classList.add('show');
+        }
+      });
+    });
+  }).catch(err => console.warn('SW registration failed:', err));
+}
+
+// ── Offline/Online indicator ──
+const offBar = document.getElementById('offline-bar');
+window.addEventListener('offline', () => offBar.classList.add('show'));
+window.addEventListener('online',  () => offBar.classList.remove('show'));
+if (!navigator.onLine) offBar.classList.add('show');
+
+// ── PWA Install prompt ──
+let deferredPrompt = null;
+const installBanner = document.getElementById('install-banner');
+const installBtn    = document.getElementById('install-banner-btn');
+const closeBtn      = document.getElementById('install-banner-close');
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredPrompt = e;
+  // show banner after 3 sec (don't interrupt immediately)
+  setTimeout(() => installBanner.classList.add('show'), 3000);
+});
+
+installBtn.addEventListener('click', async () => {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  const {outcome} = await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  installBanner.classList.remove('show');
+});
+closeBtn.addEventListener('click', () => installBanner.classList.remove('show'));
+
+window.addEventListener('appinstalled', () => {
+  installBanner.classList.remove('show');
+  deferredPrompt = null;
+});
+</script>
+
+<!-- ═══════════════════════════════════════
+     REACT APP (JSX transpiled by Babel)
+═══════════════════════════════════════ -->
+<script id="app-source" type="text/plain">
+
+
+const { useState, useCallback, useRef } = React;
+const { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } = Recharts;
+
+// ── TOKENS ──
+const T={bg:'#07070f',surface:'#111120',surface2:'#181828',border:'#1f1f35',borderHi:'#2a2a45',
+  gold:'#D4AF37',goldDim:'#8a7020',textPri:'#EEEEF8',textSec:'#8888aa',textDim:'#44445a',
+  success:'#00C853',successDim:'#003d1a',error:'#FF3D71',errorDim:'#3d001a',
+  warn:'#FFB300',warnDim:'#3d2a00',info:'#4FC3F7',
+  rP:'#4FC3F7',rS:'#81C784',rC:'#FFB74D',rO:'#F06292',rL:'#EF9A9A'};
+const roleColor=r=>({P:T.rP,S:T.rS,C:T.rC,O:T.rO,L:T.rL}[r]||T.textSec);
+const ratingColor=v=>v>=7?T.success:v>=5.5?T.warn:T.error;
+const ratingBg=v=>v>=7?T.successDim:v>=5.5?T.warnDim:T.errorDim;
+
+// ── SVG ICONS ──
+const PATHS={
+  home:<><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></>,
+  clipboard:<><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></>,
+  book:<><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></>,
+  user:<><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></>,
+  plus:<><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></>,
+  x:<><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></>,
+  check:<polyline points="20 6 9 17 4 12"/>,
+  undo:<><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 00-4-4H4"/></>,
+  trash:<><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/></>,
+  flag:<><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></>,
+  award:<><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></>,
+  zap:<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>,
+  shield:<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>,
+  target:<><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></>,
+  trendUp:<><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></>,
+  star:<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>,
+  chevR:<polyline points="9 18 15 12 9 6"/>,
+  chevL:<polyline points="15 18 9 12 15 6"/>,
+  share:<><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></>,
+  info:<><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></>,
+  sparkles:<><path d="M12 3L13.5 8.5L19 10L13.5 11.5L12 17L10.5 11.5L5 10L10.5 8.5L12 3Z"/><path d="M5 3L5.75 5.25L8 6L5.75 6.75L5 9L4.25 6.75L2 6L4.25 5.25L5 3Z"/><path d="M19 13L19.75 15.25L22 16L19.75 16.75L19 19L18.25 16.75L16 16L18.25 15.25L19 13Z"/></>,
+  volleyball:<><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/><path d="M2 12h20"/></>,
+  hand:<><path d="M18 11V6a2 2 0 00-2-2 2 2 0 00-2 2"/><path d="M14 10V4a2 2 0 00-2-2 2 2 0 00-2 2v2"/><path d="M10 10.5V6a2 2 0 00-2-2 2 2 0 00-2 2v8"/><path d="M18 8a2 2 0 114 0v3a8 8 0 01-8 8h-2c-2.8 0-4.5-.86-5.99-2L4 15"/></>,
+  wall:<><rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="12" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="5" rx="1"/></>,
+  crown:<><path d="M2 20h20"/><path d="M5 20L3 8l4.5 4 4.5-6 4.5 6L21 8l-2 12"/></>,
+  knife:<path d="M18.5 2.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L18.5 2.5z"/>,
+};
+const Icon=({name,size=20,color='currentColor',style:sx={}})=>(
+  <svg viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2"
+    strokeLinecap="round" strokeLinejoin="round"
+    style={{width:size,height:size,display:'inline-block',flexShrink:0,...sx}} aria-hidden="true">
+    {PATHS[name]}
+  </svg>
+);
+const BADGE_ICONS={blocker:'wall',cecchino:'target',difesa:'shield',clutch:'zap',ricezione:'hand',chirurgo:'knife',mani:'hand',top:'crown'};
+
+// ── STORAGE ──
+const SK={teams:'vgp3_teams',players:'vgp3_players',seasons:'vgp3_seasons',matches:'vgp3_matches',actions:'vgp3_actions',teamId:'vgp3_tid',matchId:'vgp3_mid'};
+const persist=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}};
+const hydrate=(k,fb)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):fb;}catch{return fb;}};
+function usePersist(key,init){
+  const[val,setRaw]=useState(()=>hydrate(key,init));
+  const set=useCallback(upd=>{setRaw(prev=>{const next=typeof upd==='function'?upd(prev):upd;persist(key,next);return next;});},[key]);
+  return[val,set];
+}
+
+// ── DOMAIN CONSTANTS ──
+const ROLES={P:'Palleggiatore',S:'Schiacciatore',C:'Centrale',O:'Opposto',L:'Libero'};
+const COMPETITIONS=['Campionato','Coppa','Amichevole','Playoff'];
+const WM={SERVIZIO:{POINT:.40,POSITIVE:.10,NEUTRAL:.00,NEGATIVE:-.10,ERROR:-.30},RICEZIONE:{POINT:.30,POSITIVE:.15,NEUTRAL:.00,NEGATIVE:-.20,ERROR:-.40},ATTACCO:{POINT:.35,POSITIVE:.10,NEUTRAL:.00,NEGATIVE:-.25,ERROR:-.45},MURO:{POINT:.50,POSITIVE:.15,NEUTRAL:.00,NEGATIVE:-.10,ERROR:-.30},DIFESA:{POINT:.25,POSITIVE:.10,NEUTRAL:.00,NEGATIVE:-.10,ERROR:-.25}};
+const AW={BUONA:.05,CATTIVA:-.10};
+const RP={P:['SERVIZIO'],S:['ATTACCO'],O:['ATTACCO'],C:['MURO'],L:['RICEZIONE','DIFESA']};
+const FL={SERVIZIO:'Servizio',RICEZIONE:'Ricezione',ATTACCO:'Attacco',MURO:'Muro',DIFESA:'Difesa',ALZATA:'Alzata'};
+const getFunds=r=>r==='P'?['SERVIZIO','RICEZIONE','ALZATA','MURO','DIFESA']:r==='L'?['RICEZIONE','DIFESA','SERVIZIO']:['SERVIZIO','RICEZIONE','ATTACCO','MURO','DIFESA'];
+const OC={
+  SERVIZIO:[{key:'POINT',label:'Ace',c:'success'},{key:'POSITIVE',label:'Positivo',c:'warn'},{key:'NEUTRAL',label:'Neutro',c:'dim'},{key:'NEGATIVE',label:'Negativo',c:'error'},{key:'ERROR',label:'Errore',c:'error'},{key:'ERRORE_CAVOLO',label:'Errore del Cavolo',c:'error'}],
+  RICEZIONE:[{key:'POINT',label:'Perfetta',c:'success'},{key:'POSITIVE',label:'Positiva',c:'warn'},{key:'NEUTRAL',label:'Neutra',c:'dim'},{key:'NEGATIVE',label:'Negativa',c:'error'},{key:'ERROR',label:'Ace subito',c:'error'},{key:'ERRORE_CAVOLO',label:'Errore del Cavolo',c:'error'}],
+  ATTACCO:[{key:'POINT',label:'Punto',c:'success'},{key:'POSITIVE',label:'Continuità',c:'warn'},{key:'NEUTRAL',label:'Murato',c:'dim'},{key:'NEGATIVE',label:'Fuori',c:'error'},{key:'ERROR',label:'Errore',c:'error'},{key:'ERRORE_CAVOLO',label:'Errore del Cavolo',c:'error'}],
+  MURO:[{key:'POINT',label:'Muro Punto',c:'success'},{key:'POSITIVE',label:'Tocco',c:'warn'},{key:'NEUTRAL',label:'Neutro',c:'dim'},{key:'ERROR',label:'Errore',c:'error'},{key:'ERRORE_CAVOLO',label:'Errore del Cavolo',c:'error'}],
+  DIFESA:[{key:'POINT',label:'Difesa Perfetta',c:'success'},{key:'POSITIVE',label:'Recupero',c:'warn'},{key:'NEUTRAL',label:'Neutro',c:'dim'},{key:'ERROR',label:'Errore',c:'error'},{key:'ERRORE_CAVOLO',label:'Errore del Cavolo',c:'error'}],
+  ALZATA:[{key:'BUONA',label:'Alzata Buona',c:'success'},{key:'CATTIVA',label:'Alzata Cattiva',c:'error'}],
+};
+
+// ── RATING ENGINE ──
+function impact(f,o,role,clutch){
+  if(o==='ERRORE_CAVOLO')return-.10;
+  if(f==='ALZATA')return role==='P'?(AW[o]||0):0;
+  const w=WM[f];if(!w)return 0;
+  let v=w[o]||0;
+  if((RP[role]||[]).includes(f))v*=1.2;
+  if(clutch)v*=1.5;
+  return v;
+}
+function rate(acts,pid,role){
+  let r=6.0;acts.filter(a=>a.playerId===pid).forEach(a=>{r+=impact(a.fundamental,a.outcome,role,a.isClutch);});
+  return Math.max(1,Math.min(10,r));
+}
+function isClutch(my,opp){return Math.max(my,opp)>=20&&Math.abs(my-opp)<=3;}
+
+// ── BADGES ──
+function badges(pa,role,players,all){
+  const B=[];
+  const wall=pa.filter(a=>a.fundamental==='MURO'&&a.outcome==='POINT').length;
+  const aces=pa.filter(a=>a.fundamental==='SERVIZIO'&&a.outcome==='POINT').length;
+  const sErr=pa.filter(a=>a.fundamental==='SERVIZIO'&&a.outcome==='ERROR').length;
+  const dP=pa.filter(a=>a.fundamental==='DIFESA'&&a.outcome==='POINT').length;
+  const dT=pa.filter(a=>a.fundamental==='DIFESA').length;
+  const cP=pa.filter(a=>a.isClutch&&a.outcome==='POINT').length;
+  const cE=pa.filter(a=>a.isClutch&&['ERROR','ERRORE_CAVOLO'].includes(a.outcome)).length;
+  const rP2=pa.filter(a=>a.fundamental==='RICEZIONE'&&a.outcome==='POINT').length;
+  const rT=pa.filter(a=>a.fundamental==='RICEZIONE').length;
+  const aP=pa.filter(a=>a.fundamental==='ATTACCO'&&a.outcome==='POINT').length;
+  const aT=pa.filter(a=>a.fundamental==='ATTACCO').length;
+  const alzB=pa.filter(a=>a.fundamental==='ALZATA'&&a.outcome==='BUONA').length;
+  const alzC=pa.filter(a=>a.fundamental==='ALZATA'&&a.outcome==='CATTIVA').length;
+  const myP=pa.filter(a=>a.outcome==='POINT').length;
+  if(wall>=3)B.push({key:'blocker',label:'Monster Blocker'});
+  if(aces>=3&&sErr<=2)B.push({key:'cecchino',label:'Cecchino al Servizio'});
+  if(dT>=5&&dP/dT>=.6)B.push({key:'difesa',label:'Ministro della Difesa'});
+  if(cP>=2&&cE===0)B.push({key:'clutch',label:'Costanza Money Time'});
+  if(rT>=5&&rP2/rT>=.6)B.push({key:'ricezione',label:'Ricezione Perfetta'});
+  if(aT>=5&&aP/aT>=.6)B.push({key:'chirurgo',label:'Chirurgo'});
+  if(role==='P'&&alzB+alzC>=5&&alzB/(alzB+alzC)>=.8)B.push({key:'mani',label:'Mani di Velluto'});
+  const top=Math.max(...players.map(p=>all.filter(a=>a.playerId===p.id&&a.outcome==='POINT').length),0);
+  if(myP>0&&myP===top)B.push({key:'top',label:'Top Scorer'});
+  return B.slice(0,3);
+}
+
+// ── HELPERS ──
+const uid=()=>Math.random().toString(36).slice(2,10);
+const year=()=>new Date().getFullYear();
+const today=()=>new Date().toLocaleDateString('it-IT');
+const olabel=(f,o)=>(OC[f]||[]).find(x=>x.key===o)?.label||o;
+const SEED_TID='team_v3';
+const SEED_TEAMS=[{id:SEED_TID,name:'La Mia Squadra',createdAt:Date.now()}];
+const SEED_PLAYERS=[{id:'p1',name:'Rossi',number:'1',role:'P',teamId:SEED_TID},{id:'p2',name:'Bianchi',number:'5',role:'S',teamId:SEED_TID},{id:'p3',name:'Verdi',number:'7',role:'C',teamId:SEED_TID},{id:'p4',name:'Neri',number:'10',role:'O',teamId:SEED_TID},{id:'p5',name:'Ferrari',number:'3',role:'L',teamId:SEED_TID},{id:'p6',name:'Mancini',number:'12',role:'S',teamId:SEED_TID}];
+
+// ── CSS ──
+const CSS=`
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700;800&display=swap');
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+:root{--gold:#D4AF37;--gold-dim:rgba(212,175,55,.12);--gold-bdr:rgba(212,175,55,.25);--bg:#07070f;--sur:#111120;--sur2:#181828;--bdr:#1f1f35;--bdr2:#2a2a45;--txt:#EEEEF8;--txt2:#8888aa;--txt3:#44445a;--ok:#00C853;--ok-bg:rgba(0,200,83,.1);--err:#FF3D71;--err-bg:rgba(255,61,113,.1);--warn:#FFB300;--warn-bg:rgba(255,179,0,.1);--info:#4FC3F7;--r:8px;--rl:14px;--rxl:18px;--dur:180ms;--ease:cubic-bezier(.25,.46,.45,.94);}
+body{background:var(--bg);color:var(--txt);overscroll-behavior:none;}
+.app{font-family:'Inter',sans-serif;background:var(--bg);color:var(--txt);min-height:100dvh;max-width:480px;margin:0 auto;position:relative;overflow-x:hidden;}
+.hdr{background:var(--sur);border-bottom:1px solid var(--bdr);padding:10px 16px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;}
+.hdr-logo{font-family:'Bebas Neue';font-size:22px;color:var(--gold);letter-spacing:.12em;display:flex;align-items:center;gap:8px;}
+.hdr-sub{font-size:10px;color:var(--txt3);letter-spacing:.06em;text-transform:uppercase;margin-top:1px;}
+.bnav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:480px;background:var(--sur);border-top:1px solid var(--bdr);display:flex;z-index:100;padding-bottom:env(safe-area-inset-bottom,0);}
+.nbtn{flex:1;min-height:56px;padding:8px 4px 10px;background:none;border:none;color:var(--txt3);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-family:'Barlow Condensed';font-size:10px;letter-spacing:.06em;text-transform:uppercase;transition:color var(--dur) var(--ease),transform var(--dur) var(--ease);}
+.nbtn:active{transform:scale(.94);}
+.nbtn.act{color:var(--gold);}
+.nbtn-dot{width:4px;height:4px;border-radius:50%;background:var(--ok);margin-top:2px;}
+.cnt{padding:12px 12px 80px;}
+.card{background:var(--sur);border:1px solid var(--bdr);border-radius:var(--rl);padding:16px;margin-bottom:12px;}
+.card-gold{border-color:var(--gold-bdr);}
+.card-flush{padding:0;overflow:hidden;}
+.sec-hdr{display:flex;align-items:center;gap:10px;margin:20px 0 10px;}
+.sec-hdr::after{content:'';flex:1;height:1px;background:var(--bdr);}
+.sec-title{font-family:'Bebas Neue';font-size:14px;color:var(--gold);letter-spacing:.1em;white-space:nowrap;}
+.ifield{width:100%;background:var(--bg);border:1.5px solid var(--bdr2);border-radius:var(--r);color:var(--txt);padding:11px 14px;font-family:'Inter';font-size:15px;margin-bottom:10px;outline:none;min-height:44px;transition:border-color var(--dur) var(--ease);}
+.ifield:focus{border-color:var(--gold);}
+.ifield::placeholder{color:var(--txt3);}
+.sfield{width:100%;background:var(--bg);border:1.5px solid var(--bdr2);border-radius:var(--r);color:var(--txt);padding:11px 14px;font-family:'Inter';font-size:15px;margin-bottom:10px;outline:none;min-height:44px;-webkit-appearance:none;transition:border-color var(--dur) var(--ease);}
+.sfield:focus{border-color:var(--gold);}
+.lbl{font-family:'Barlow Condensed';font-size:11px;color:var(--txt3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px;display:block;}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:none;border-radius:var(--r);cursor:pointer;font-family:'Inter';font-weight:600;transition:opacity var(--dur) var(--ease),transform var(--dur) var(--ease);}
+.btn:active{transform:scale(.96);opacity:.88;}
+.btn-primary{background:var(--gold);color:#07070f;padding:13px 20px;font-size:15px;width:100%;min-height:48px;border-radius:var(--r);letter-spacing:.02em;}
+.btn-secondary{background:var(--sur2);color:var(--txt);border:1.5px solid var(--bdr2);padding:11px 16px;font-size:14px;min-height:44px;}
+.btn-danger{background:var(--err-bg);color:var(--err);border:1.5px solid var(--err);padding:11px 16px;font-size:14px;min-height:44px;}
+.btn-ghost{background:none;border:1.5px solid var(--bdr2);color:var(--txt2);padding:8px 14px;font-size:13px;min-height:40px;}
+.btn-gold-ghost{background:none;border:1.5px solid var(--gold-bdr);color:var(--gold);padding:8px 14px;font-size:13px;min-height:40px;}
+.btn-icon{background:var(--sur2);border:1px solid var(--bdr);width:36px;height:36px;border-radius:var(--r);min-height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;}
+.btn-full{width:100%;margin-bottom:8px;}
+.sbar{background:var(--sur);border:1px solid var(--bdr);border-radius:var(--rl);padding:12px 14px;display:flex;align-items:center;gap:8px;margin-bottom:10px;}
+.steam{flex:1;text-align:center;}
+.steam-name{font-size:10px;color:var(--txt3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:2px;}
+.steam-score{font-family:'Bebas Neue';font-size:44px;line-height:1;color:var(--gold);}
+.steam-ctrl{display:flex;gap:6px;justify-content:center;margin-top:6px;}
+.scr-btn{background:var(--sur2);border:1px solid var(--bdr2);color:var(--txt);width:36px;height:36px;border-radius:8px;font-size:18px;cursor:pointer;min-height:36px;display:flex;align-items:center;justify-content:center;transition:background var(--dur);font-weight:600;}
+.scr-btn:active{background:var(--bdr2);}
+.sdiv{font-family:'Bebas Neue';font-size:28px;color:var(--bdr2);}
+.set-pill{background:var(--sur2);border:1px solid var(--bdr2);border-radius:6px;padding:4px 12px;font-family:'Barlow Condensed';font-size:13px;color:var(--gold);letter-spacing:.06em;text-align:center;margin-bottom:6px;}
+.set-ctrl{display:flex;gap:4px;justify-content:center;}
+.set-btn{background:var(--sur2);border:1px solid var(--bdr2);color:var(--txt2);width:28px;height:28px;border-radius:6px;font-size:11px;cursor:pointer;display:flex;align-items:center;justify-content:center;}
+.pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;}
+.pcard{background:var(--sur);border:1.5px solid var(--bdr);border-radius:var(--rl);padding:10px 6px 8px;cursor:pointer;text-align:center;transition:border-color var(--dur),transform var(--dur),background var(--dur);position:relative;overflow:hidden;user-select:none;}
+.pcard:active{transform:scale(.94);}
+.pcard.sel{border-color:var(--gold);background:rgba(212,175,55,.06);}
+.pcard.flash{animation:cflash .55s;}
+@keyframes cflash{0%,100%{background:var(--sur)}50%{background:rgba(0,200,83,.12)}}
+.pcard-accent{position:absolute;top:0;left:0;width:3px;height:100%;border-radius:14px 0 0 14px;}
+.pcard-num{font-family:'Bebas Neue';font-size:28px;line-height:1;margin-bottom:1px;}
+.pcard-name{font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px;margin-bottom:4px;color:var(--txt2);}
+.pcard-role{display:inline-block;font-family:'Barlow Condensed';font-size:10px;font-weight:700;padding:2px 7px;border-radius:4px;letter-spacing:.05em;margin-bottom:6px;}
+.pcard-rating{font-family:'Bebas Neue';font-size:26px;line-height:1;}
+.pcard-count{font-size:9px;color:var(--txt3);margin-top:3px;font-family:'Barlow Condensed';}
+.pcard-clutch{position:absolute;top:6px;right:6px;}
+.alog{background:var(--sur);border:1px solid var(--bdr);border-radius:var(--rl);padding:10px 12px;display:flex;align-items:center;gap:10px;}
+.aentries{flex:1;overflow:hidden;display:flex;flex-direction:column;gap:3px;}
+.aentry{font-size:11px;color:var(--txt3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:'Barlow Condensed';letter-spacing:.02em;}
+.aentry.latest{color:var(--txt2);}
+.fine-btn{width:100%;background:var(--err-bg);border:1.5px solid rgba(255,61,113,.4);color:var(--err);border-radius:var(--rl);padding:13px 20px;font-family:'Bebas Neue';font-size:18px;letter-spacing:.1em;cursor:pointer;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:10px;min-height:52px;transition:background var(--dur);}
+.fine-btn:active{background:rgba(255,61,113,.18);}
+.clutch-banner{background:var(--warn-bg);border:1px solid rgba(255,179,0,.3);border-radius:var(--rl);padding:10px 14px;display:flex;align-items:center;gap:10px;margin-bottom:10px;animation:cpulse 1.4s ease-in-out infinite;}
+@keyframes cpulse{0%,100%{opacity:1}50%{opacity:.6}}
+.oback{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:200;backdrop-filter:blur(4px);animation:fadein .18s ease;}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+.osheet{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:480px;background:var(--sur);border-top:2px solid var(--gold);border-radius:20px 20px 0 0;z-index:201;padding:20px 14px calc(28px + env(safe-area-inset-bottom,0));animation:slideup .22s;max-height:88vh;overflow-y:auto;}
+@keyframes slideup{from{transform:translateX(-50%) translateY(100%)}to{transform:translateX(-50%) translateY(0)}}
+.ocenter{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:calc(100% - 24px);max-width:452px;background:var(--sur);border:1px solid var(--gold-bdr);border-radius:var(--rxl);z-index:201;padding:22px 18px;animation:fadescale .22s;max-height:88vh;overflow-y:auto;}
+@keyframes fadescale{from{opacity:0;transform:translate(-50%,-46%)}to{opacity:1;transform:translate(-50%,-50%)}}
+.ophdr{display:flex;align-items:center;gap:12px;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--bdr);}
+.op-num{font-family:'Bebas Neue';font-size:38px;line-height:1;}
+.fund-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px;}
+.fund-btn{background:var(--sur2);border:1.5px solid var(--bdr2);border-radius:var(--r);padding:14px 6px;color:var(--txt);font-family:'Barlow Condensed';font-size:14px;font-weight:600;cursor:pointer;text-align:center;min-height:52px;transition:all var(--dur);letter-spacing:.03em;}
+.fund-btn:active{transform:scale(.95);}
+.fund-btn.sel{background:var(--gold);color:#07070f;border-color:var(--gold);}
+.out-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.out-btn{padding:14px 10px;border-radius:var(--r);border:1.5px solid transparent;font-family:'Barlow Condensed';font-size:14px;font-weight:700;cursor:pointer;text-align:center;min-height:52px;transition:all .12s;letter-spacing:.03em;}
+.out-btn:active{transform:scale(.95);opacity:.82;}
+.out-btn.success{background:var(--ok-bg);border-color:var(--ok);color:var(--ok);}
+.out-btn.warn{background:var(--warn-bg);border-color:var(--warn);color:var(--warn);}
+.out-btn.dim{background:rgba(100,100,140,.1);border-color:var(--bdr2);color:var(--txt3);}
+.out-btn.error{background:var(--err-bg);border-color:var(--err);color:var(--err);}
+.o-sec{font-family:'Barlow Condensed';font-size:11px;color:var(--txt3);text-transform:uppercase;letter-spacing:.1em;margin-bottom:10px;}
+.pg-card{background:var(--sur);border:1px solid var(--bdr);border-radius:var(--rl);padding:16px;margin-bottom:10px;}
+.pg-head{display:flex;align-items:center;gap:14px;margin-bottom:12px;}
+.pg-circle{width:60px;height:60px;border-radius:50%;border:2.5px solid;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue';font-size:22px;flex-shrink:0;}
+.badge-row{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0;}
+.badge{display:inline-flex;align-items:center;gap:5px;background:var(--gold-dim);border:1px solid var(--gold-bdr);border-radius:20px;padding:4px 10px;font-size:11px;color:var(--gold);font-family:'Barlow Condensed';font-weight:600;letter-spacing:.04em;}
+.comment-box{background:var(--bg);border-left:2px solid var(--gold);padding:12px 14px;border-radius:0 8px 8px 0;font-size:13px;line-height:1.6;color:var(--txt2);margin-top:12px;}
+.stats-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0;}
+.stat-box{background:var(--bg);border-radius:8px;padding:8px;text-align:center;}
+.stat-val{font-family:'Bebas Neue';font-size:24px;line-height:1;}
+.stat-lbl{font-size:9px;color:var(--txt3);text-transform:uppercase;letter-spacing:.06em;margin-top:2px;font-family:'Barlow Condensed';}
+.skeleton{background:linear-gradient(90deg,var(--sur2) 25%,var(--bdr) 50%,var(--sur2) 75%);background-size:200% 100%;animation:shimmer 1.4s infinite;border-radius:6px;}
+@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.sk-line{height:13px;margin-bottom:8px;}
+.sk-line.wide{width:90%;}.sk-line.med{width:70%;}.sk-line.short{width:50%;}
+.match-row{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--bdr);cursor:pointer;transition:opacity var(--dur);min-height:56px;}
+.match-row:last-child{border-bottom:none;}
+.match-row:active{opacity:.7;}
+.m-score{font-family:'Bebas Neue';font-size:24px;color:var(--gold);flex-shrink:0;min-width:56px;text-align:center;}
+.m-info{flex:1;min-width:0;}
+.m-opp{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.m-meta{font-size:11px;color:var(--txt3);margin-top:2px;font-family:'Barlow Condensed';}
+.m-result{font-family:'Barlow Condensed';font-size:12px;font-weight:700;padding:3px 9px;border-radius:6px;flex-shrink:0;letter-spacing:.04em;}
+.m-result.w{background:var(--ok-bg);color:var(--ok);}
+.m-result.l{background:var(--err-bg);color:var(--err);}
+.m-result.d{background:var(--warn-bg);color:var(--warn);}
+.del-btn{background:none;border:none;color:var(--txt3);cursor:pointer;min-width:44px;min-height:44px;border-radius:var(--r);flex-shrink:0;display:flex;align-items:center;justify-content:center;transition:color var(--dur),background var(--dur);}
+.del-btn:hover{color:var(--err);background:var(--err-bg);}
+.del-btn.armed{color:var(--err);background:var(--err-bg);border:1px solid var(--err);font-family:'Barlow Condensed';font-size:11px;font-weight:700;padding:0 10px;gap:4px;}
+.psel-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px;}
+.psel-card{background:var(--sur);border:1.5px solid var(--bdr);border-radius:var(--rl);padding:10px 6px;cursor:pointer;text-align:center;transition:border-color var(--dur),transform var(--dur);}
+.psel-card:active{transform:scale(.95);}
+.psel-card.sel{border-color:var(--gold);background:rgba(212,175,55,.06);}
+.chart-box{background:var(--sur);border:1px solid var(--bdr);border-radius:var(--rl);padding:16px;margin-bottom:10px;}
+.chart-title{font-family:'Barlow Condensed';font-size:11px;color:var(--txt3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;}
+.d-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;}
+.d-stat{background:var(--sur);border:1px solid var(--bdr);border-radius:var(--rl);padding:16px;text-align:center;}
+.d-val{font-family:'Bebas Neue';font-size:36px;line-height:1;}
+.d-lbl{font-size:10px;color:var(--txt3);letter-spacing:.04em;text-transform:uppercase;margin-top:4px;font-family:'Barlow Condensed';}
+.toast{position:fixed;top:74px;left:50%;transform:translateX(-50%);background:var(--ok);color:#07070f;padding:10px 20px;border-radius:24px;font-family:'Barlow Condensed';font-size:13px;font-weight:700;z-index:400;display:flex;align-items:center;gap:8px;white-space:nowrap;animation:toastIn .25s;pointer-events:none;box-shadow:0 4px 24px rgba(0,200,83,.3);}
+.toast.danger{background:var(--err);color:#fff;box-shadow:0 4px 24px rgba(255,61,113,.3);}
+@keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(-12px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+.live-banner{background:rgba(0,200,83,.06);border:1px solid rgba(0,200,83,.25);border-radius:var(--rl);padding:12px 14px;display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;cursor:pointer;min-height:56px;transition:background var(--dur);}
+.live-banner:active{background:rgba(0,200,83,.1);}
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);animation:lpulse 1.2s ease-in-out infinite;flex-shrink:0;}
+@keyframes lpulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.75)}}
+.pill-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--bdr);min-height:48px;}
+.pill-row:last-child{border-bottom:none;}
+.empty{text-align:center;padding:48px 20px;color:var(--txt3);}
+.empty-icon{margin-bottom:12px;opacity:.4;}
+.empty-title{font-size:15px;font-weight:600;color:var(--txt2);margin-bottom:6px;}
+.empty-body{font-size:13px;line-height:1.55;}
+.epl-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--bdr);min-height:44px;}
+.epl-row:last-child{border-bottom:none;}
+.tag{background:var(--sur2);border:1px solid var(--bdr2);border-radius:4px;padding:2px 8px;font-family:'Barlow Condensed';font-size:11px;color:var(--txt3);display:inline-block;margin-left:6px;}
+::-webkit-scrollbar{width:2px;}::-webkit-scrollbar-track{background:transparent;}::-webkit-scrollbar-thumb{background:var(--bdr2);border-radius:2px;}
+`;
+
+const Skel=({w='wide'})=><div className={`skeleton sk-line ${w}`}/>;
+
+// ══════════════════════════════════════════════
+//  MAIN APP COMPONENT
+// ══════════════════════════════════════════════
+function App(){
+  const[teams,setTeams]=usePersist(SK.teams,SEED_TEAMS);
+  const[players,setPlayers]=usePersist(SK.players,SEED_PLAYERS);
+  const[seasons,setSeasons]=usePersist(SK.seasons,[]);
+  const[matches,setMatches]=usePersist(SK.matches,[]);
+  const[actions,setActions]=usePersist(SK.actions,[]);
+  const[activeTeamId,setActiveTeamId]=usePersist(SK.teamId,SEED_TID);
+  const[activeMatchId,setActiveMatchId]=usePersist(SK.matchId,null);
+  const[screen,setScreen]=useState('home');
+  const[selP,setSelP]=useState(null);
+  const[selF,setSelF]=useState(null);
+  const[showMF,setShowMF]=useState(false);
+  const[showEM,setShowEM]=useState(false);
+  const[showAT,setShowAT]=useState(false);
+  const[showAP,setShowAP]=useState(false);
+  const[viewMid,setViewMid]=useState(null);
+  const[profP,setProfP]=useState(null);
+  const[flashId,setFlashId]=useState(null);
+  const[llm,setLlm]=useState({});
+  const[loadLlm,setLoadLlm]=useState({});
+  const[copied,setCopied]=useState(null);
+  const[toast,setToast]=useState(null);
+  const[mf,setMf]=useState({opponent:'',homeAway:'home',competition:'Campionato'});
+  const[ntn,setNtn]=useState('');
+  const[np,setNp]=useState({name:'',number:'',role:'S'});
+  const[cdid,setCdid]=useState(null);
+  const ctRef=useRef(null);
+
+  const aTeam=teams.find(t=>t.id===activeTeamId);
+  const aMatch=matches.find(m=>m.id===activeMatchId);
+  const tPlayers=players.filter(p=>p.teamId===activeTeamId);
+  const mActions=aMatch?actions.filter(a=>a.matchId===activeMatchId):[];
+  const clutch=aMatch?isClutch(aMatch.myScore,aMatch.theirScore):false;
+
+  const showT=(msg,d=false)=>{setToast({msg,d});setTimeout(()=>setToast(null),2400);};
+  const upMatch=(id,p)=>setMatches(prev=>prev.map(m=>m.id===id?{...m,...p}:m));
+
+  const createMatch=()=>{
+    if(!mf.opponent.trim())return;
+    const y=year();let s=seasons.find(s=>s.teamId===activeTeamId&&s.year===y);
+    if(!s){s={id:uid(),teamId:activeTeamId,year:y};setSeasons(p=>[...p,s]);}
+    const m={id:uid(),teamId:activeTeamId,seasonId:s.id,opponent:mf.opponent,homeAway:mf.homeAway,competition:mf.competition,date:today(),myScore:0,theirScore:0,currentSet:1,status:'active',createdAt:Date.now()};
+    setMatches(p=>[...p,m]);setActiveMatchId(m.id);setMf({opponent:'',homeAway:'home',competition:'Campionato'});setShowMF(false);setScreen('scouting');showT('Partita iniziata!');
+  };
+  const finishMatch=save=>{
+    if(save){upMatch(activeMatchId,{status:'completed',completedAt:Date.now()});const mid=activeMatchId;setActiveMatchId(null);setShowEM(false);setViewMid(mid);setScreen('pagelle');showT('Partita salvata!');}
+    else{const mid=activeMatchId;setMatches(p=>p.filter(m=>m.id!==mid));setActions(p=>p.filter(a=>a.matchId!==mid));setActiveMatchId(null);setShowEM(false);setScreen('home');showT('Partita abbandonata',true);}
+  };
+  const reqDel=(e,id)=>{
+    e.stopPropagation();
+    if(cdid===id){clearTimeout(ctRef.current);setMatches(p=>p.filter(m=>m.id!==id));setActions(p=>p.filter(a=>a.matchId!==id));setCdid(null);if(viewMid===id)setViewMid(null);showT('Partita eliminata',true);}
+    else{clearTimeout(ctRef.current);setCdid(id);ctRef.current=setTimeout(()=>setCdid(null),3000);}
+  };
+  const doAction=useCallback((pid,role,fund,out)=>{
+    if(!activeMatchId)return;
+    const m=matches.find(x=>x.id===activeMatchId);
+    const cl=isClutch(m.myScore,m.theirScore);
+    const a={id:uid(),matchId:activeMatchId,playerId:pid,fundamental:fund,outcome:out,isClutch:cl,set:m.currentSet,timestamp:new Date().toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'})};
+    setActions(p=>[a,...p]);setFlashId(pid);setTimeout(()=>setFlashId(null),600);setSelP(null);setSelF(null);
+  },[activeMatchId,matches,setActions]);
+  const doUndo=useCallback(()=>{const f=actions.find(a=>a.matchId===activeMatchId);if(f)setActions(p=>p.filter(a=>a.id!==f.id));},[activeMatchId,actions,setActions]);
+  const adjScore=(side,d)=>{if(!activeMatchId)return;const m=matches.find(x=>x.id===activeMatchId);if(side==='my')upMatch(activeMatchId,{myScore:Math.max(0,m.myScore+d)});else upMatch(activeMatchId,{theirScore:Math.max(0,m.theirScore+d)});};
+  const adjSet=d=>{if(!activeMatchId)return;const m=matches.find(x=>x.id===activeMatchId);upMatch(activeMatchId,{currentSet:Math.max(1,Math.min(5,m.currentSet+d))});};
+  const addPlayer=()=>{if(!np.name.trim()||!np.number)return;if(players.find(p=>p.teamId===activeTeamId&&p.number===np.number)){showT('Numero già in uso!',true);return;}setPlayers(p=>[...p,{...np,id:uid(),teamId:activeTeamId}]);setNp({name:'',number:'',role:'S'});setShowAP(false);showT('Giocatore aggiunto');};
+  const genComment=async(player,ma,mp)=>{
+    const key=`${player.id}_${viewMid||activeMatchId}`;setLoadLlm(p=>({...p,[key]:true}));
+    const pa=ma.filter(a=>a.playerId===player.id);
+    const r=rate(ma,player.id,player.role);
+    const bd=badges(pa,player.role,mp,ma);
+    const pts=pa.filter(a=>a.outcome==='POINT').length;
+    const errs=pa.filter(a=>['ERROR','ERRORE_CAVOLO'].includes(a.outcome)).length;
+    const cp=pa.filter(a=>a.isClutch&&a.outcome==='POINT').length;
+    const prompt=`Sei un assistente tecnico di pallavolo. Scrivi una pagella tecnica di 2 frasi max in italiano, tono diretto:\nNome: ${player.name} | Ruolo: ${ROLES[player.role]} | Voto: ${r.toFixed(1)}/10\nPunti: ${pts} | Errori: ${errs} | Clutch: ${cp} | Azioni: ${pa.length}\nBadge: ${bd.map(b=>b.label).join(', ')||'nessuno'}\nCita fondamentali specifici del ruolo.`;
+    try{const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:200,messages:[{role:'user',content:prompt}]})});const data=await res.json();setLlm(p=>({...p,[key]:data.content?.[0]?.text||'Analisi non disponibile.'}));}
+    catch{setLlm(p=>({...p,[key]:'Analisi non disponibile.'}));}
+    setLoadLlm(p=>({...p,[key]:false}));
+  };
+  const share=(player,ma,mp)=>{
+    const key=`${player.id}_${viewMid||activeMatchId}`;
+    const r=rate(ma,player.id,player.role);
+    const bd=badges(ma.filter(a=>a.playerId===player.id),player.role,mp,ma);
+    const m=matches.find(x=>x.id===(viewMid||activeMatchId));
+    const txt=`🏐 VolleyGrade Pro\n#${player.number} ${player.name} — ${ROLES[player.role]}\nVoto: ${r.toFixed(1)}/10\n${bd.map(b=>b.label).join(' · ')}\n${llm[key]||''}\n${m?`vs ${m.opponent} · ${m.date}`:''}`;
+    navigator.clipboard?.writeText(txt).then(()=>{setCopied(key);setTimeout(()=>setCopied(null),2000);showT('Copiato!');});
+  };
+
+  // ── HOME ──
+  const Home=()=>{
+    const tm=matches.filter(m=>m.teamId===activeTeamId&&m.status==='completed');
+    return <div className="cnt">
+      {aMatch&&<div className="live-banner" onClick={()=>setScreen('scouting')}>
+        <div style={{display:'flex',alignItems:'center',gap:10}}>
+          <div className="live-dot"/>
+          <div><div style={{fontSize:11,color:T.success,fontFamily:'Barlow Condensed',letterSpacing:'.06em',textTransform:'uppercase'}}>Partita in corso</div>
+          <div style={{fontWeight:700,fontSize:14,marginTop:2}}>vs {aMatch.opponent}</div>
+          <div style={{fontSize:11,color:T.textSec,fontFamily:'Barlow Condensed'}}>{aMatch.myScore} : {aMatch.theirScore} · Set {aMatch.currentSet}</div></div>
+        </div>
+        <Icon name="chevR" size={20} color={T.success}/>
+      </div>}
+      <div className="card">
+        <div className="sec-hdr"><span className="sec-title">SQUADRA</span></div>
+        <select className="sfield" value={activeTeamId} onChange={e=>setActiveTeamId(e.target.value)}>
+          {teams.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        {!showAT?<button className="btn btn-secondary" onClick={()=>setShowAT(true)} style={{display:'flex',alignItems:'center',gap:6}}><Icon name="plus" size={16} color={T.textSec}/> Nuova squadra</button>
+        :<div style={{display:'flex',gap:8,marginTop:4}}>
+          <input className="ifield" style={{flex:1,marginBottom:0}} placeholder="Nome squadra" value={ntn} onChange={e=>setNtn(e.target.value)} autoFocus/>
+          <button className="btn btn-primary" style={{width:'auto',padding:'0 18px',fontSize:15}} onClick={()=>{if(!ntn.trim())return;const t={id:uid(),name:ntn.trim(),createdAt:Date.now()};setTeams(p=>[...p,t]);setActiveTeamId(t.id);setNtn('');setShowAT(false);showT('Squadra creata!');}}>OK</button>
+          <button className="btn btn-icon" onClick={()=>setShowAT(false)}><Icon name="x" size={16} color={T.textSec}/></button>
+        </div>}
+      </div>
+      <div className="card">
+        <div className="sec-hdr"><span className="sec-title">NUOVA PARTITA</span></div>
+        {!showMF?<button className="btn btn-primary" disabled={!!aMatch} onClick={()=>setShowMF(true)} style={{opacity:aMatch?.status==='active'?.45:1,display:'flex',alignItems:'center',justifyContent:'center',gap:10}}>
+          <Icon name="volleyball" size={20} color="#07070f"/>
+          {aMatch?'COMPLETA LA PARTITA IN CORSO':'INIZIA PARTITA'}
+        </button>
+        :<>
+          <label className="lbl">Avversario</label>
+          <input className="ifield" placeholder="Nome avversario..." value={mf.opponent} onChange={e=>setMf(f=>({...f,opponent:e.target.value}))} autoFocus/>
+          <label className="lbl">Casa / Trasferta</label>
+          <select className="sfield" value={mf.homeAway} onChange={e=>setMf(f=>({...f,homeAway:e.target.value}))}><option value="home">Casa</option><option value="away">Trasferta</option></select>
+          <label className="lbl">Competizione</label>
+          <select className="sfield" value={mf.competition} onChange={e=>setMf(f=>({...f,competition:e.target.value}))}>{COMPETITIONS.map(c=><option key={c} value={c}>{c}</option>)}</select>
+          <div style={{display:'flex',gap:8}}>
+            <button className="btn btn-primary" style={{flex:1}} onClick={createMatch}>INIZIA <Icon name="chevR" size={16} color="#07070f"/></button>
+            <button className="btn btn-secondary" onClick={()=>setShowMF(false)}>Annulla</button>
+          </div>
+        </>}
+      </div>
+      <div className="card">
+        <div className="sec-hdr"><span className="sec-title">STAGIONE {year()}</span></div>
+        <div className="d-grid" style={{marginBottom:10}}>
+          <div className="d-stat"><div className="d-val">{tm.length}</div><div className="d-lbl">Partite</div></div>
+          <div className="d-stat"><div className="d-val" style={{color:T.gold}}>{tm.length>0&&tPlayers.length>0?(tPlayers.reduce((s,p)=>{const avg=tm.reduce((ss,m)=>ss+rate(actions.filter(a=>a.matchId===m.id),p.id,p.role),0)/tm.length;return s+avg;},0)/tPlayers.length).toFixed(1):'—'}</div><div className="d-lbl">Voto Medio</div></div>
+        </div>
+        <button className="btn btn-secondary btn-full" onClick={()=>setScreen('storico')} style={{display:'flex',alignItems:'center',justifyContent:'center',gap:8}}>Vedi partite <Icon name="chevR" size={16} color={T.textSec}/></button>
+      </div>
+      <div className="card">
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
+          <div className="sec-hdr" style={{margin:0}}><span className="sec-title">ROSA ({tPlayers.length})</span></div>
+          <button className="btn btn-secondary" style={{display:'flex',alignItems:'center',gap:6,padding:'8px 14px'}} onClick={()=>setShowAP(v=>!v)}><Icon name="plus" size={16} color={T.textSec}/> Aggiungi</button>
+        </div>
+        {showAP&&<div style={{background:T.bg,border:`1px solid ${T.border}`,borderRadius:10,padding:14,marginBottom:12}}>
+          <label className="lbl">Cognome</label><input className="ifield" placeholder="Es. Rossi" autoFocus value={np.name} onChange={e=>setNp(p=>({...p,name:e.target.value}))}/>
+          <label className="lbl">Numero</label><input className="ifield" placeholder="Es. 7" type="number" value={np.number} onChange={e=>setNp(p=>({...p,number:e.target.value}))}/>
+          <label className="lbl">Ruolo</label>
+          <select className="sfield" value={np.role} onChange={e=>setNp(p=>({...p,role:e.target.value}))}>{Object.entries(ROLES).map(([k,v])=><option key={k} value={k}>{k} – {v}</option>)}</select>
+          <button className="btn btn-primary" onClick={addPlayer}><Icon name="plus" size={18} color="#07070f"/> AGGIUNGI</button>
+        </div>}
+        {tPlayers.length===0?<div className="empty"><div className="empty-icon"><Icon name="user" size={40} color={T.textDim}/></div><div className="empty-title">Rosa vuota</div><div className="empty-body">Aggiungi giocatori per iniziare</div></div>
+        :tPlayers.map(p=><div key={p.id} className="pill-row">
+          <div style={{fontFamily:'Bebas Neue',fontSize:20,color:roleColor(p.role),width:36,textAlign:'center'}}>#{p.number}</div>
+          <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{p.name}</div><div style={{fontSize:11,color:roleColor(p.role),fontFamily:'Barlow Condensed'}}>{ROLES[p.role]}</div></div>
+          <button className="btn btn-icon" onClick={()=>setPlayers(pp=>pp.filter(x=>x.id!==p.id))}><Icon name="x" size={16} color={T.error}/></button>
+        </div>)}
+      </div>
+    </div>;
+  };
+
+  // ── SCOUTING ──
+  const Scouting=()=>{
+    if(!aMatch)return<div className="cnt"><div className="empty" style={{paddingTop:80}}><div className="empty-icon"><Icon name="clipboard" size={48} color={T.textDim}/></div><div className="empty-title">Nessuna partita in corso</div><div className="empty-body" style={{marginBottom:24}}>Crea una nuova partita da Home</div><button className="btn btn-primary" style={{maxWidth:240,margin:'0 auto'}} onClick={()=>setScreen('home')}><Icon name="home" size={18} color="#07070f"/> Vai a Home</button></div></div>;
+    const lk=aMatch.status!=='active';
+    return<div className="cnt">
+      {clutch&&<div className="clutch-banner"><Icon name="zap" size={22} color={T.warn}/><div><div style={{fontFamily:'Barlow Condensed',fontSize:13,fontWeight:700,color:T.warn,letterSpacing:'.05em'}}>MONEY TIME</div><div style={{fontSize:11,color:T.textSec}}>Ogni azione vale 1.5×</div></div></div>}
+      <div className="sbar">
+        <div className="steam">
+          <div className="steam-name">{aTeam?.name||'Squadra'}</div>
+          <div className="steam-score">{aMatch.myScore}</div>
+          <div className="steam-ctrl"><button className="scr-btn" disabled={lk} onClick={()=>adjScore('my',1)}>+</button><button className="scr-btn" disabled={lk} onClick={()=>adjScore('my',-1)}>−</button></div>
+        </div>
+        <div style={{textAlign:'center',padding:'0 6px'}}>
+          <div className="sdiv">:</div>
+          <div className="set-pill">SET {aMatch.currentSet}</div>
+          <div className="set-ctrl"><button className="set-btn" disabled={lk} onClick={()=>adjSet(-1)}><Icon name="chevL" size={14} color={T.textSec}/></button><button className="set-btn" disabled={lk} onClick={()=>adjSet(1)}><Icon name="chevR" size={14} color={T.textSec}/></button></div>
+        </div>
+        <div className="steam">
+          <div className="steam-name">{aMatch.opponent}</div>
+          <div className="steam-score">{aMatch.theirScore}</div>
+          <div className="steam-ctrl"><button className="scr-btn" disabled={lk} onClick={()=>adjScore('opp',1)}>+</button><button className="scr-btn" disabled={lk} onClick={()=>adjScore('opp',-1)}>−</button></div>
+        </div>
+      </div>
+      <div className="pgrid">
+        {tPlayers.map(p=>{const r=rate(mActions,p.id,p.role);const rc=ratingColor(r);const pa=mActions.filter(a=>a.playerId===p.id);return(
+          <div key={p.id} className={`pcard${selP?.id===p.id?' sel':''}${flashId===p.id?' flash':''}`} onClick={()=>{if(!lk){setSelP(p);setSelF(null);}}}>
+            <div className="pcard-accent" style={{background:roleColor(p.role)}}/>
+            <div className="pcard-num" style={{color:roleColor(p.role)}}>#{p.number}</div>
+            <div className="pcard-name">{p.name}</div>
+            <div className="pcard-role" style={{background:`${roleColor(p.role)}18`,color:roleColor(p.role)}}>{p.role}</div>
+            <div className="pcard-rating" style={{color:rc}}>{r.toFixed(1)}</div>
+            <div className="pcard-count">{pa.length} az.</div>
+            {pa.some(a=>a.isClutch)&&<div className="pcard-clutch"><Icon name="zap" size={12} color={T.warn}/></div>}
+          </div>);})}
+      </div>
+      <div className="alog">
+        <div className="aentries">
+          {mActions.length===0?<div className="aentry">Tocca un giocatore per registrare</div>
+          :mActions.slice(0,2).map((a,i)=>{const p=tPlayers.find(x=>x.id===a.playerId);return<div key={a.id} className={`aentry${i===0?' latest':''}`}>{a.isClutch?'⚡ ':''}{p?`#${p.number} ${p.name}`:'?'} · {FL[a.fundamental]} · {olabel(a.fundamental,a.outcome)}</div>;})}
+        </div>
+        {mActions.length>0&&!lk&&<button className="btn btn-secondary" onClick={doUndo} style={{display:'flex',alignItems:'center',gap:6,flexShrink:0,padding:'8px 12px'}}><Icon name="undo" size={16} color={T.warn}/><span style={{fontFamily:'Barlow Condensed',fontSize:12,color:T.warn}}>UNDO</span></button>}
+      </div>
+      {!lk&&<button className="fine-btn" onClick={()=>setShowEM(true)}><Icon name="flag" size={20} color={T.error}/> FINE PARTITA</button>}
+      {selP&&!lk&&<>
+        <div className="oback" onClick={()=>{setSelP(null);setSelF(null);}}/>
+        <div className="osheet">
+          <div className="ophdr">
+            <div className="op-num" style={{color:roleColor(selP.role)}}>#{selP.number}</div>
+            <div style={{flex:1}}><div style={{fontWeight:700,fontSize:17}}>{selP.name}</div><div style={{fontSize:12,color:roleColor(selP.role),fontFamily:'Barlow Condensed',letterSpacing:'.04em'}}>{ROLES[selP.role]}</div></div>
+            <div style={{fontFamily:'Bebas Neue',fontSize:30,lineHeight:1,color:ratingColor(rate(mActions,selP.id,selP.role))}}>{rate(mActions,selP.id,selP.role).toFixed(1)}</div>
+          </div>
+          {!selF?<>
+            <div className="o-sec">FONDAMENTALE</div>
+            <div className="fund-grid">{getFunds(selP.role).map(f=><button key={f} className={`fund-btn${selF===f?' sel':''}`} onClick={()=>setSelF(f)}>{FL[f]}</button>)}</div>
+          </>:<>
+            <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:14}}>
+              <button className="btn btn-ghost" style={{display:'flex',alignItems:'center',gap:6}} onClick={()=>setSelF(null)}><Icon name="chevL" size={16} color={T.textSec}/> {FL[selF]}</button>
+              {clutch&&<div style={{display:'flex',alignItems:'center',gap:5,background:T.warnDim,borderRadius:6,padding:'4px 10px'}}><Icon name="zap" size={14} color={T.warn}/><span style={{fontFamily:'Barlow Condensed',fontSize:12,color:T.warn}}>×1.5</span></div>}
+            </div>
+            <div className="o-sec">ESITO</div>
+            <div className="out-grid">{(OC[selF]||[]).map(o=><button key={o.key} className={`out-btn ${o.c}`} onClick={()=>doAction(selP.id,selP.role,selF,o.key)}>{o.label}</button>)}</div>
+          </>}
+        </div>
+      </>}
+      {showEM&&<>
+        <div className="oback"/>
+        <div className="ocenter">
+          <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:6}}><Icon name="flag" size={22} color={T.gold}/><div style={{fontFamily:'Bebas Neue',fontSize:22,color:T.gold,letterSpacing:'.08em'}}>FINE PARTITA</div></div>
+          <div style={{fontFamily:'Barlow Condensed',fontSize:13,color:T.textSec,marginBottom:16}}>vs {aMatch.opponent} · {aMatch.date}</div>
+          <div style={{textAlign:'center',marginBottom:16,background:T.surface2,borderRadius:12,padding:'14px 0'}}>
+            <div style={{fontFamily:'Bebas Neue',fontSize:52,color:T.gold,lineHeight:1}}>{aMatch.myScore} : {aMatch.theirScore}</div>
+            <div style={{fontFamily:'Barlow Condensed',fontSize:12,color:T.textSec,marginTop:4}}>{aMatch.homeAway==='home'?'Casa':'Trasferta'} · Set {aMatch.currentSet} · {aMatch.competition}</div>
+          </div>
+          <div style={{background:T.bg,borderRadius:10,padding:'8px 12px',marginBottom:16}}>
+            {tPlayers.map(p=>{const r=rate(mActions,p.id,p.role);return<div key={p.id} className="epl-row"><div style={{fontFamily:'Bebas Neue',fontSize:18,color:roleColor(p.role),width:32}}>#{p.number}</div><div style={{flex:1,fontSize:13,fontWeight:600}}>{p.name}</div><div style={{fontSize:11,color:roleColor(p.role),fontFamily:'Barlow Condensed',marginRight:10}}>{p.role}</div><div style={{fontFamily:'Bebas Neue',fontSize:22,color:ratingColor(r)}}>{r.toFixed(1)}</div></div>;})}
+          </div>
+          <button className="btn btn-primary btn-full" style={{marginBottom:10}} onClick={()=>finishMatch(true)}><Icon name="check" size={18} color="#07070f"/> SALVA E VAI ALLE PAGELLE</button>
+          <button className="btn btn-danger btn-full" style={{marginBottom:10}} onClick={()=>finishMatch(false)}><Icon name="trash" size={16} color={T.error}/> Abbandona partita</button>
+          <button className="btn btn-secondary btn-full" onClick={()=>setShowEM(false)}>Continua a giocare</button>
+        </div>
+      </>}
+    </div>;
+  };
+
+  // ── PAGELLE ──
+  const Pagelle=()=>{
+    const mid=viewMid||activeMatchId;const m=matches.find(x=>x.id===mid);
+    if(!mid||!m)return<div className="cnt"><div className="empty" style={{paddingTop:60}}><div className="empty-icon"><Icon name="award" size={48} color={T.textDim}/></div><div className="empty-title">Nessuna partita selezionata</div><div className="empty-body" style={{marginBottom:24}}>Completa una partita o scegline una dallo Storico</div><button className="btn btn-secondary" onClick={()=>setScreen('storico')} style={{display:'flex',alignItems:'center',gap:8,margin:'0 auto'}}><Icon name="book" size={16} color={T.textSec}/> Vai allo Storico</button></div></div>;
+    const ma=actions.filter(a=>a.matchId===mid);const mp=players.filter(p=>p.teamId===(m.teamId||activeTeamId));
+    return<div className="cnt">
+      <div className="card card-gold" style={{marginBottom:12}}>
+        <div style={{fontSize:11,color:T.textSec,fontFamily:'Barlow Condensed',marginBottom:4}}>{m.competition} · {m.homeAway==='home'?'Casa':'Trasferta'} · {m.date}</div>
+        <div style={{fontFamily:'Bebas Neue',fontSize:24,color:T.gold,letterSpacing:'.06em'}}>vs {m.opponent}</div>
+        <div style={{fontFamily:'Bebas Neue',fontSize:40,lineHeight:1,marginTop:4}}><span style={{color:T.gold}}>{m.myScore}</span><span style={{color:T.border}}> : </span><span style={{color:T.textSec}}>{m.theirScore}</span></div>
+      </div>
+      {mp.map(p=>({...p,r:rate(ma,p.id,p.role)})).sort((a,b)=>b.r-a.r).map(p=>{
+        const pa=ma.filter(a=>a.playerId===p.id);const bd=badges(pa,p.role,mp,ma);const rc=ratingColor(p.r);const rbg=ratingBg(p.r);
+        const pts=pa.filter(a=>a.outcome==='POINT').length;const errs=pa.filter(a=>['ERROR','ERRORE_CAVOLO'].includes(a.outcome)).length;const cav=pa.filter(a=>a.outcome==='ERRORE_CAVOLO').length;
+        const alzB=pa.filter(a=>a.fundamental==='ALZATA'&&a.outcome==='BUONA').length;const alzC=pa.filter(a=>a.fundamental==='ALZATA'&&a.outcome==='CATTIVA').length;
+        const alzPct=p.role==='P'&&alzB+alzC>0?Math.round(alzB/(alzB+alzC)*100):null;const lk=`${p.id}_${mid}`;
+        return<div key={p.id} className="pg-card">
+          <div className="pg-head">
+            <div className="pg-circle" style={{borderColor:rc,color:rc,background:rbg}}>{p.r.toFixed(1)}</div>
+            <div style={{flex:1,minWidth:0}}><div style={{fontWeight:700,fontSize:16,marginBottom:2}}>#{p.number} {p.name}</div><div style={{fontSize:12,color:roleColor(p.role),fontFamily:'Barlow Condensed',letterSpacing:'.04em'}}>{ROLES[p.role]}</div>{pa.length===0&&<div style={{fontSize:11,color:T.textDim,marginTop:4}}>Nessuna azione registrata</div>}</div>
+          </div>
+          {pa.length>0&&<>
+            <div className="stats-grid"><div className="stat-box"><div className="stat-val" style={{color:T.success}}>{pts}</div><div className="stat-lbl">Punti</div></div><div className="stat-box"><div className="stat-val" style={{color:T.error}}>{errs}</div><div className="stat-lbl">Errori</div></div><div className="stat-box"><div className="stat-val">{pa.length}</div><div className="stat-lbl">Azioni</div></div></div>
+            {cav>0&&<div style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:T.error,marginBottom:8,fontFamily:'Barlow Condensed'}}><Icon name="info" size={14} color={T.error}/>{cav} {cav===1?'errore':'errori'} del cavolo</div>}
+            {alzPct!==null&&<div style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:T.info,marginBottom:8,fontFamily:'Barlow Condensed'}}><Icon name="hand" size={14} color={T.info}/>Alzate buone: {alzPct}%</div>}
+            {bd.length>0&&<div className="badge-row">{bd.map(b=><div key={b.key} className="badge"><Icon name={BADGE_ICONS[b.key]||'award'} size={13} color={T.gold}/>{b.label}</div>)}</div>}
+            {loadLlm[lk]?<div style={{marginTop:12}}><Skel w="wide"/><Skel w="med"/><Skel w="short"/></div>
+            :llm[lk]?<div className="comment-box">{llm[lk]}</div>
+            :<button className="btn btn-gold-ghost" style={{marginTop:10,display:'flex',alignItems:'center',gap:7}} onClick={()=>genComment(p,ma,mp)}><Icon name="sparkles" size={15} color={T.gold}/> Commento tecnico AI</button>}
+            <button className={`btn btn-ghost${copied===lk?' btn-secondary':''}`} onClick={()=>share(p,ma,mp)} style={{marginTop:8,display:'flex',alignItems:'center',gap:7}}><Icon name={copied===lk?'check':'share'} size={15} color={copied===lk?T.success:T.textSec}/>{copied===lk?'Copiato!':'Condividi'}</button>
+          </>}
+        </div>;
+      })}
+    </div>;
+  };
+
+  // ── STORICO ──
+  const Storico=()=>{
+    const tm=matches.filter(m=>m.teamId===activeTeamId&&m.status==='completed').sort((a,b)=>b.createdAt-a.createdAt);
+    const gr={};tm.forEach(m=>{const s=seasons.find(s=>s.id===m.seasonId);const k=s?.year||year();if(!gr[k])gr[k]=[];gr[k].push(m);});
+    const res=m=>m.myScore>m.theirScore?{l:'V',c:'w'}:m.myScore<m.theirScore?{l:'S',c:'l'}:{l:'P',c:'d'};
+    return<div className="cnt">
+      {tm.length===0?<div className="empty" style={{paddingTop:60}}><div className="empty-icon"><Icon name="book" size={48} color={T.textDim}/></div><div className="empty-title">Nessuna partita salvata</div><div className="empty-body">Completa una partita con "Fine Partita" per vederla qui</div></div>
+      :Object.entries(gr).sort(([a],[b])=>b-a).map(([yr,ms])=><div key={yr}>
+        <div className="sec-hdr"><span className="sec-title">STAGIONE {yr}</span><span style={{fontSize:11,color:T.textDim,fontFamily:'Barlow Condensed'}}>{ms.length} partite</span></div>
+        <div className="card card-flush"><div style={{padding:'4px 16px'}}>
+          {ms.map(m=>{const r=res(m);const armed=cdid===m.id;return<div key={m.id} className="match-row" onClick={()=>{setViewMid(m.id);setScreen('pagelle');}}>
+            <div style={{textAlign:'center',flexShrink:0}}><div style={{fontSize:9,color:T.textDim,fontFamily:'Barlow Condensed',textTransform:'uppercase',letterSpacing:'.05em'}}>{m.homeAway==='home'?'CASA':'TRASFERTA'}</div><div className="m-score">{m.myScore}:{m.theirScore}</div></div>
+            <div className="m-info"><div className="m-opp">vs {m.opponent}</div><div className="m-meta">{m.date}<span className="tag">{m.competition}</span></div></div>
+            <div className={`m-result ${r.c}`}>{r.l}</div>
+            <button className={`del-btn${armed?' armed':''}`} onClick={e=>reqDel(e,m.id)}>
+              {armed?<><Icon name="check" size={14} color={T.error}/>Conferma</>:<Icon name="x" size={18} color="currentColor"/>}
+            </button>
+          </div>;})}
+        </div></div>
+      </div>)}
+      {tm.length>0&&<div style={{textAlign:'center',fontSize:11,color:T.textDim,fontFamily:'Barlow Condensed',padding:'4px 0 8px'}}>Tocca ✕ per eliminare · tocca di nuovo per confermare</div>}
+    </div>;
+  };
+
+  // ── PROFILI ──
+  const Profili=()=>{
+    const cm=matches.filter(m=>m.teamId===activeTeamId&&m.status==='completed').sort((a,b)=>a.createdAt-b.createdAt);
+    const cd=p=>cm.map((m,i)=>({match:`P${i+1}`,label:`vs ${m.opponent}`,rating:parseFloat(rate(actions.filter(a=>a.matchId===m.id),p.id,p.role).toFixed(2))}));
+    const ss=p=>{const rs=cm.map(m=>rate(actions.filter(a=>a.matchId===m.id),p.id,p.role));if(!rs.length)return null;return{avg:(rs.reduce((s,r)=>s+r,0)/rs.length).toFixed(1),min:Math.min(...rs).toFixed(1),max:Math.max(...rs).toFixed(1),matches:rs.length};};
+    const CT=({active,payload})=>{if(!active||!payload?.length)return null;const v=payload[0]?.value;return<div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:8,padding:'8px 12px'}}><div style={{fontFamily:'Barlow Condensed',fontSize:11,color:T.textSec}}>{payload[0]?.payload?.label}</div><div style={{fontFamily:'Bebas Neue',fontSize:22,color:ratingColor(v),marginTop:2}}>{v}</div></div>;};
+    return<div className="cnt">
+      <div className="sec-hdr"><span className="sec-title">GIOCATORE</span></div>
+      <div className="psel-grid">{tPlayers.map(p=><div key={p.id} className={`psel-card${profP?.id===p.id?' sel':''}`} onClick={()=>setProfP(p)}><div style={{fontFamily:'Bebas Neue',fontSize:24,color:roleColor(p.role)}}>{p.number}</div><div style={{fontSize:11,fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{p.name}</div><div style={{fontFamily:'Barlow Condensed',fontSize:10,color:roleColor(p.role),marginTop:2}}>{p.role}</div></div>)}</div>
+      {profP&&(()=>{
+        const cdata=cd(profP);const stats=ss(profP);
+        const allPa=actions.filter(a=>a.playerId===profP.id&&cm.some(m=>m.id===a.matchId));
+        const sb=[];if(stats?.matches>=3)sb.push({icon:'star',label:'Costanza in Campo'});
+        const alzB=allPa.filter(a=>a.fundamental==='ALZATA'&&a.outcome==='BUONA').length;const alzC=allPa.filter(a=>a.fundamental==='ALZATA'&&a.outcome==='CATTIVA').length;
+        if(profP.role==='P'&&alzB+alzC>=10&&alzB/(alzB+alzC)>=.8)sb.push({icon:'hand',label:"Alzate d'Oro"});
+        if(parseFloat(stats?.avg||0)>=7)sb.push({icon:'award',label:'Stagione Eccellente'});
+        return<>
+          <div className="card card-gold">
+            <div style={{display:'flex',alignItems:'center',gap:12,marginBottom:12}}><div style={{fontFamily:'Bebas Neue',fontSize:34,color:roleColor(profP.role)}}>#{profP.number}</div><div><div style={{fontWeight:700,fontSize:17}}>{profP.name}</div><div style={{fontSize:12,color:roleColor(profP.role),fontFamily:'Barlow Condensed'}}>{ROLES[profP.role]}</div></div></div>
+            {stats?<div className="d-grid" style={{marginBottom:8}}>
+              <div className="d-stat"><div className="d-val" style={{color:T.gold}}>{stats.avg}</div><div className="d-lbl">Media</div></div>
+              <div className="d-stat"><div className="d-val">{stats.matches}</div><div className="d-lbl">Partite</div></div>
+              <div className="d-stat"><div className="d-val" style={{color:T.success}}>{stats.max}</div><div className="d-lbl">Best</div></div>
+              <div className="d-stat"><div className="d-val" style={{color:T.error}}>{stats.min}</div><div className="d-lbl">Worst</div></div>
+            </div>:<div style={{fontSize:13,color:T.textDim}}>Nessuna partita completata</div>}
+            {sb.length>0&&<div className="badge-row">{sb.map(b=><div key={b.label} className="badge"><Icon name={b.icon} size={13} color={T.gold}/> {b.label}</div>)}</div>}
+          </div>
+          {cdata.length>0?<div className="chart-box">
+            <div className="chart-title">ANDAMENTO VOTO — STAGIONE {year()}</div>
+            <ResponsiveContainer width="100%" height={180}>
+              <LineChart data={cdata} margin={{top:4,right:8,left:-22,bottom:0}}>
+                <CartesianGrid strokeDasharray="3 3" stroke={T.border}/>
+                <XAxis dataKey="match" stroke={T.borderHi} tick={{fontSize:10,fill:T.textDim}} axisLine={false} tickLine={false}/>
+                <YAxis domain={[1,10]} stroke={T.borderHi} tick={{fontSize:10,fill:T.textDim}} ticks={[4,5.5,6,7,8,10]} axisLine={false} tickLine={false}/>
+                <ReferenceLine y={6} stroke={T.borderHi} strokeDasharray="4 4"/>
+                <Tooltip content={<CT/>} cursor={{stroke:T.border}}/>
+                <Line type="monotone" dataKey="rating" stroke={T.gold} strokeWidth={2.5}
+                  dot={({cx,cy,payload,key:dk})=><circle key={dk||`${cx}${cy}`} cx={cx} cy={cy} r={5} fill={ratingColor(payload.rating)} stroke={T.bg} strokeWidth={2}/>}
+                  activeDot={{r:7,fill:T.gold,stroke:T.bg,strokeWidth:2}}/>
+              </LineChart>
+            </ResponsiveContainer>
+            <div style={{display:'flex',flexWrap:'wrap',gap:'0 12px',marginTop:10,justifyContent:'center'}}>
+              {cdata.map((d,i)=><span key={i} style={{fontFamily:'Barlow Condensed',fontSize:11,color:T.textDim}}>P{i+1} <span style={{color:ratingColor(d.rating)}}>{d.rating}</span></span>)}
+            </div>
+          </div>
+          :<div className="empty"><div className="empty-icon"><Icon name="trendUp" size={40} color={T.textDim}/></div><div className="empty-title">Nessun dato stagionale</div><div className="empty-body">Completa almeno una partita</div></div>}
+        </>;
+      })()}
+    </div>;
+  };
+
+  // ── HEADER RIGHT ──
+  const hdrR=()=>{
+    if(screen==='scouting'&&aMatch)return<div style={{fontFamily:'Bebas Neue',fontSize:24,color:T.gold,letterSpacing:'.05em'}}>{aMatch.myScore} : {aMatch.theirScore}</div>;
+    if(screen==='pagelle'){const mid=viewMid||activeMatchId;const m=matches.find(x=>x.id===mid);if(m)return<div style={{textAlign:'right'}}><div style={{fontSize:10,color:T.textDim,fontFamily:'Barlow Condensed',letterSpacing:'.05em'}}>vs {m.opponent}</div><div style={{fontFamily:'Bebas Neue',fontSize:20,color:T.gold}}>{m.myScore}:{m.theirScore}</div></div>;}
+    return null;
+  };
+
+  const NAV=[{k:'home',icon:'home',l:'Home'},{k:'scouting',icon:'clipboard',l:'Live'},{k:'storico',icon:'book',l:'Storico'},{k:'profili',icon:'user',l:'Profili'}];
+
+  return <>
+    <style>{CSS}</style>
+    <div className="app">
+      {toast&&<div className={`toast${toast.d?' danger':''}`}><Icon name={toast.d?'x':'check'} size={16} color={toast.d?'#fff':'#07070f'}/>{toast.msg}</div>}
+      <header className="hdr">
+        <div><div className="hdr-logo"><Icon name="volleyball" size={22} color={T.gold}/>VolleyGrade Pro</div><div className="hdr-sub">{aTeam?.name||'Nessuna squadra'}</div></div>
+        {hdrR()}
+      </header>
+      <main>
+        {screen==='home'&&<Home/>}
+        {screen==='scouting'&&<Scouting/>}
+        {screen==='pagelle'&&<Pagelle/>}
+        {screen==='storico'&&<Storico/>}
+        {screen==='profili'&&<Profili/>}
+      </main>
+      <nav className="bnav">
+        {NAV.map(n=><button key={n.k} className={`nbtn${screen===n.k?' act':''}`} onClick={()=>setScreen(n.k)}>
+          <Icon name={n.icon} size={22} color={screen===n.k?T.gold:T.textDim}/>
+          <span>{n.l}</span>
+          {n.k==='scouting'&&aMatch&&<div className="nbtn-dot"/>}
+        </button>)}
+      </nav>
+    </div>
+  </>;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+<script>
+// Safe loader: wait for all CDN deps then transpile and run
+(function() {
+  function checkDeps() {
+    return (
+      typeof React !== 'undefined' &&
+      typeof ReactDOM !== 'undefined' &&
+      typeof Babel !== 'undefined' &&
+      typeof Recharts !== 'undefined'
+    );
+  }
+  function run() {
+    try {
+      var src = document.getElementById('app-source').textContent;
+      var transpiled = Babel.transform(src, { presets: ['react'] }).code;
+      var script = document.createElement('script');
+      script.textContent = transpiled;
+      document.body.appendChild(script);
+    } catch(e) {
+      document.getElementById('root').innerHTML =
+        '<div style="color:#FF3D71;font-family:sans-serif;padding:40px;text-align:center">' +
+        '<h2 style="color:#D4AF37">VolleyGrade Pro</h2>' +
+        '<p style="margin-top:16px">Errore: ' + e.message + '</p></div>';
+      console.error('App error:', e);
+    }
+  }
+  var attempts = 0;
+  var interval = setInterval(function() {
+    attempts++;
+    if (checkDeps()) {
+      clearInterval(interval);
+      run();
+    } else if (attempts > 100) {
+      clearInterval(interval);
+      var missing = [];
+      if (typeof React === 'undefined') missing.push('React');
+      if (typeof ReactDOM === 'undefined') missing.push('ReactDOM');
+      if (typeof Babel === 'undefined') missing.push('Babel');
+      if (typeof Recharts === 'undefined') missing.push('Recharts');
+      document.getElementById('root').innerHTML =
+        '<div style="color:#FF3D71;font-family:sans-serif;padding:40px;text-align:center">' +
+        '<h2 style="color:#D4AF37">VolleyGrade Pro</h2>' +
+        '<p style="margin-top:16px">Impossibile caricare: ' + missing.join(', ') + '</p>' +
+        '<p style="margin-top:8px;font-size:13px;color:#888">Controlla la connessione e ricarica.</p></div>';
+    }
+  }, 100);
+})();
+</script>
+</body>
+</html>
